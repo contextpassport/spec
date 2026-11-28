@@ -40,7 +40,7 @@ jobs:
       - run: node tools/check-server.mjs
 
   scripts:
-    name: Automation scripts parse
+    name: Automation scripts parse and their tests pass
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -70,6 +70,21 @@ jobs:
             fi
           done
           exit $failed
+      # Parsing is not deciding. The three decide modules hold the judgement
+      # the Steward acts on, which repository counts as waiting, which rise in
+      # a signal is real, which workflow state means switched off, and each
+      # ships a unit test suite. package.json wires those suites into npm test,
+      # but no workflow ever called npm test or node --test, so 79 assertions
+      # ran nowhere. A change that inverted one of those judgements would go
+      # green here and then send the wrong weekly mail, or send none.
+      #
+      # Run them by glob rather than by name. package.json listed the three
+      # files explicitly, which meant a fourth test file would have been
+      # silently skipped by the very script meant to run it.
+      #
+      # These suites import only Node built-ins, so this job still needs no
+      # install step.
+      - run: node --test .github/*.test.mjs
 
   docs-and-examples:
     name: Documented code still runs
