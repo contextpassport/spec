@@ -22,16 +22,36 @@
  *
  *   gh: try again in 583.022129304s (HTTP 429)
  *
+ * It does not always use seconds. A window shorter than a second is printed in
+ * milliseconds instead:
+ *
+ *   gh: try again in 788.497194ms (HTTP 429)
+ *
+ * Both have to be read, because a delay this function cannot parse is reported
+ * as no delay at all, and the caller then abandons the signal rather than
+ * wait. That is what it did: the `records` query, the strongest signal there
+ * is, was given up on for want of a wait under one second on 30 November 2026,
+ * and the same misparse cost `records` its second pass on 23 November,
+ * `python` on 16 November and `tinker` on 9 November (#119). The run reported
+ * each as `unknown`, which was honest, and sat out a wait it could trivially
+ * afford, which was not the intent.
+ *
  * Returns whole seconds rounded up, or null when the text carries no such
  * wait. Rounded up rather than down so we never wake a hair early and spend
- * the retry on the same closed window.
+ * the retry on the same closed window. Rounding up is also what keeps a
+ * millisecond window meaningful: any wait GitHub names, however small, becomes
+ * at least a full second of actually waiting.
  */
 export function parseBackoffSeconds(text) {
   if (!text) return null;
-  const m = /try again in ([0-9]+(?:\.[0-9]+)?)s/i.exec(String(text));
+  // `ms` is tried before `s` so the unit on 788.497194ms is read as
+  // milliseconds. Matching `s` first would read it as 788 seconds, turning the
+  // shortest window GitHub names into the longest one this run will not wait.
+  const m = /try again in ([0-9]+(?:\.[0-9]+)?)(ms|s)/i.exec(String(text));
   if (!m) return null;
-  const seconds = Number(m[1]);
-  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  const value = Number(m[1]);
+  if (!Number.isFinite(value) || value < 0) return null;
+  const seconds = m[2].toLowerCase() === 'ms' ? value / 1000 : value;
   return Math.ceil(seconds);
 }
 
