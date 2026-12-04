@@ -35,6 +35,48 @@ test('parseBackoffSeconds finds the wait among the other lines gh prints', () =>
   assert.equal(parseBackoffSeconds(text), 112);
 });
 
+test('parseBackoffSeconds reads a sub-second window printed in milliseconds', () => {
+  // The real line from the run of 30 November 2026, which cost `records` its
+  // reading twice over. Read as seconds this is 788s, longer than any single
+  // wait is allowed; read correctly it is one second of waiting (#119).
+  assert.equal(parseBackoffSeconds('gh: try again in 788.497194ms (HTTP 429)'), 1);
+  assert.equal(parseBackoffSeconds('gh: try again in 135.550343ms (HTTP 429)'), 1);
+  assert.equal(parseBackoffSeconds('gh: try again in 732.988582ms (HTTP 429)'), 1);
+  assert.equal(parseBackoffSeconds('gh: try again in 468.087948ms (HTTP 429)'), 1);
+});
+
+test('a millisecond window is never mistaken for the same number of seconds', () => {
+  // The failure this guards against is not a missed wait but a 788s one, which
+  // allowRetryWait would refuse as longer than this run will wait.
+  const ms = parseBackoffSeconds('try again in 788.497194ms');
+  assert.equal(typeof ms, 'number', 'a named window must not read as no window');
+  assert.ok(ms <= 1, `expected at most 1s, got ${ms}s`);
+  assert.equal(parseBackoffSeconds('try again in 788.497194s'), 789);
+});
+
+test('a millisecond window still rounds up to a real wait', () => {
+  // Rounding down would hand the caller a 0s wait and retry into the same
+  // closed window, which is the thing the rounding exists to prevent.
+  assert.equal(parseBackoffSeconds('try again in 1ms'), 1);
+  assert.equal(parseBackoffSeconds('try again in 1999ms'), 2);
+  assert.equal(parseBackoffSeconds('try again in 2000ms'), 2);
+});
+
+test('a parsed millisecond window is one allowRetryWait will actually honour', () => {
+  // parseBackoffSeconds is only useful here if what it returns survives the
+  // caps, so the two are checked together rather than separately.
+  const wait = parseBackoffSeconds('gh: try again in 788.497194ms (HTTP 429)');
+  const decision = allowRetryWait({
+    wait,
+    attemptsUsed: 1,
+    maxAttempts: 4,
+    maxBackoffSeconds: 660,
+    maxTotalBackoffSeconds: 900,
+  });
+  assert.equal(decision.wait, 1);
+  assert.match(decision.reason, /waiting the 1s GitHub asked for/);
+});
+
 test('parseBackoffSeconds returns null when there is no wait to honour', () => {
   assert.equal(parseBackoffSeconds('gh: HTTP 403 Forbidden'), null);
   assert.equal(parseBackoffSeconds(''), null);
