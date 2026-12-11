@@ -109,15 +109,30 @@ import { reposFromEnv } from './repos.mjs';
 const STATE = '.github/adoption.json';
 
 // How long a single rate-limited query may wait for the window GitHub asks
-// for, and how much waiting the whole run may do. 583s is the longest back off
-// observed in the wild (#89), so a single wait is allowed a little more than
-// that and no more. The total budget matters because the quota is per token and
-// shared: if four queries are all told to wait ten minutes, the fix for the
-// first wait is usually the fix for all four, and a run that sat through each
-// of them in turn would be worse than the gap it was closing.
+// for, and how much waiting the whole run may do. The rule is that a single
+// wait is allowed a little more than the longest back off observed in the wild,
+// and no more. That was 583s when these caps were first set (#89), which put
+// the single wait at 660s.
+//
+// The wild has since moved past it. Every scheduled run from 23 November 2026
+// onward has been told to wait 735s or 736s, and 660s is below that by enough
+// that the run never waits at all: on 23 November it lost `records` and
+// `typescript`, on 30 November `python`, and on 7 December `typescript` and
+// `tinker`, each to a window it was refusing to follow rather than one it
+// could not afford. `records` is the strongest signal this file has, and it
+// went unread in two of those three runs. So the single wait now sits a little
+// above 736s, by the same rule, against the same kind of evidence.
+//
+// The total budget matters because the quota is per token and shared: if four
+// queries are all told to wait ten minutes, the fix for the first wait is
+// usually the fix for all four, and a run that sat through each of them in
+// turn would be worse than the gap it was closing. So the total allows one
+// full window of this size and the short waits around it, not four of them.
+// Worst case is a weekly run that spends about seventeen minutes waiting,
+// which a weekly schedule can afford and a missed first user cannot.
 //
 // Overridable the same way REPOS is, so the waiting can be exercised by hand
-// without sitting through eleven minutes of it. A junk value falls back to the
+// without sitting through thirteen minutes of it. A junk value falls back to the
 // default rather than becoming NaN, which would compare false against every
 // limit and so quietly remove the cap it was setting.
 const seconds = (value, fallback) => {
@@ -125,8 +140,8 @@ const seconds = (value, fallback) => {
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
-const MAX_BACKOFF_SECONDS = seconds(process.env.MAX_BACKOFF_SECONDS, 660);
-const MAX_TOTAL_BACKOFF_SECONDS = seconds(process.env.MAX_TOTAL_BACKOFF_SECONDS, 900);
+const MAX_BACKOFF_SECONDS = seconds(process.env.MAX_BACKOFF_SECONDS, 780);
+const MAX_TOTAL_BACKOFF_SECONDS = seconds(process.env.MAX_TOTAL_BACKOFF_SECONDS, 1020);
 // How long the second pass settles before re-reading the signals the first
 // pass could not. Deliberately far short of the back off a 429 advertises:
 // the point of coming back is that the window reopens on its own clock, and
