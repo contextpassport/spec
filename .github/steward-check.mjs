@@ -18,13 +18,16 @@
  * GH_TOKEN from the Actions token; no separate PAT is required.
  *
  * Exit 1 makes GitHub email the repository owner. Nothing is posted publicly.
+ * Only an outside contribution exits 1; see shouldFail in steward-decide.mjs
+ * for why the maintainer's own backlog is reported without alarming.
  */
 
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 import {
-  triage, approversFromReviews, CATEGORIES, OUTSIDE_CATEGORIES, HEADINGS, GUIDANCE,
+  triage, approversFromReviews, shouldFail,
+  CATEGORIES, OUTSIDE_CATEGORIES, HEADINGS, GUIDANCE,
 } from './steward-decide.mjs';
 import { reposFromEnv } from './repos.mjs';
 
@@ -167,4 +170,7 @@ console.error(
     ? 'Outside contributions are the only part of this project that decays from neglect.'
     : 'Nobody outside is waiting. This is work of your own that has not landed.',
 );
-process.exit(1);
+// Reported either way, above. Only an outside contribution fails the run, so
+// that the failure mail keeps meaning "somebody is waiting" rather than "the
+// backlog is still the backlog". shouldFail carries the reasoning.
+process.exit(shouldFail(groups) ? 1 : 0);
