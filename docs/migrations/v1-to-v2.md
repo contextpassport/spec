@@ -47,7 +47,7 @@ const h = v1PayloadHash(legacyPayload);
 
 ## Operator playbook
 
-Follow the **chain reset** pattern from [`docs/migration-and-versioning.md`](../migration-and-versioning.md) §5.2.
+Follow the **chain reset** pattern from [`docs/migration-and-versioning.md`](../migration-and-versioning.md) §6.1.
 
 ### Phase 1 — upgrade SDKs (no behavior change yet)
 
