@@ -210,6 +210,29 @@ export function triage(items, responderLookup, opts) {
   return groups;
 }
 
+/**
+ * Whether the findings are worth failing the run for.
+ *
+ * The run failing is the whole alerting mechanism. Nothing is posted, no
+ * service is called: GitHub emails the owner when a scheduled workflow fails,
+ * and that email is how both the adoption tripwire and this check speak. One
+ * channel, so whatever fails most often is what the channel comes to mean.
+ *
+ * Failing on `maintainer_unmerged` spent that channel on the one finding that
+ * is permanent by nature. A pull request its own author can merge whenever he
+ * likes does not decay, and it stays in the report until he merges or closes
+ * it, so the mail arrived every Monday saying the same thing. An alert that
+ * cannot stop arriving stops being read, and the adoption rise this project
+ * exists to notice arrives as that identical mail.
+ *
+ * So the maintainer's own backlog is still reported, in full, on every run.
+ * It just does not pull the alarm. Only a contribution from outside does,
+ * which is the loss the check was written to prevent.
+ */
+export function shouldFail(groups) {
+  return OUTSIDE_CATEGORIES.some((c) => (groups.get(c) || []).length > 0);
+}
+
 export const HEADINGS = {
   unanswered: 'Nobody has answered these',
   approved_unmerged: 'These were approved and not merged',

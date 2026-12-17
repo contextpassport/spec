@@ -11,8 +11,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  classify, triage, isBot, approversFromReviews, normalizeActivity, CATEGORIES,
-  OUTSIDE_CATEGORIES,
+  classify, triage, isBot, approversFromReviews, normalizeActivity, shouldFail,
+  CATEGORIES, OUTSIDE_CATEGORIES,
 } from './steward-decide.mjs';
 
 const NOW = new Date('2026-09-12T12:00:00Z');
@@ -322,4 +322,48 @@ test('triage still works when the lookup returns the richer activity shape', () 
   assert.deepEqual(groups.get('approved_unmerged').map((i) => i.number), [70, 74]);
   assert.deepEqual(groups.get('unanswered'), []);
   assert.deepEqual(groups.get('stalled'), []);
+});
+
+/**
+ * shouldFail is the exit code, and the exit code is the alert. The case that
+ * matters is the third one: for six weeks every Monday mail was the
+ * maintainer's own backlog, which meant a genuine adoption rise would have
+ * arrived looking exactly like the mail nobody had needed to open since
+ * November.
+ */
+
+const emptyGroups = () => new Map(CATEGORIES.map((c) => [c, []]));
+
+const groupsWith = (category, n = 1) => {
+  const g = emptyGroups();
+  g.set(category, Array.from({ length: n }, (_, i) => ({ number: i + 1 })));
+  return g;
+};
+
+test('no findings at all does not fail the run', () => {
+  assert.equal(shouldFail(emptyGroups()), false);
+});
+
+test('a backlog of the maintainer own pull requests does not fail the run', () => {
+  assert.equal(
+    shouldFail(groupsWith('maintainer_unmerged', 8)),
+    false,
+    'his own unmerged work is permanent by nature, so it cannot own the alert channel',
+  );
+});
+
+test('every outside category fails the run on its own', () => {
+  for (const category of OUTSIDE_CATEGORIES) {
+    assert.equal(shouldFail(groupsWith(category)), true, `${category} should alarm`);
+  }
+});
+
+test('one outside contribution alarms even beside a large own backlog', () => {
+  const g = groupsWith('maintainer_unmerged', 8);
+  g.set('unanswered', [{ number: 99 }]);
+  assert.equal(shouldFail(g), true);
+});
+
+test('shouldFail tolerates a map missing a category rather than throwing', () => {
+  assert.equal(shouldFail(new Map()), false);
 });
