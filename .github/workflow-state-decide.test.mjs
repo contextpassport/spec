@@ -170,3 +170,114 @@ test('the November 2026 state of the org is reported as two switched off workflo
     'contextpassport/verifiable-agent-template CI',
   ]);
 });
+
+// #131. The path cases. A workflow the Actions API calls active, whose file is
+// not on the default branch, runs on nothing.
+
+test('a reading that supplies no listing draws no path judgement', () => {
+  const groups = reviewWorkflowStates([
+    { repo: 'org/a', workflows: [wf({ path: '.github/workflows/gone.yml' })] },
+  ]);
+  assert.equal(countFindings(groups), 0);
+});
+
+test('an active workflow whose file is on the default branch is not a finding', () => {
+  const groups = reviewWorkflowStates([
+    { repo: 'org/a', workflows: [wf()], paths: ['.github/workflows/ci.yml'] },
+  ]);
+  assert.equal(countFindings(groups), 0);
+});
+
+test('an active workflow with no file on the default branch is reported as orphaned', () => {
+  const groups = reviewWorkflowStates([
+    {
+      repo: 'org/a',
+      workflows: [wf(), wf({ name: 'Probe', path: '.github/workflows/probe.yml' })],
+      paths: ['.github/workflows/ci.yml'],
+    },
+  ]);
+  assert.equal(countFindings(groups), 1);
+  const orphaned = groups.get('orphaned');
+  assert.equal(orphaned.length, 1);
+  assert.equal(orphaned[0].name, 'Probe');
+  assert.equal(orphaned[0].path, '.github/workflows/probe.yml');
+  assert.equal(orphaned[0].state, 'active');
+  assert.equal(groups.get('off').length, 0);
+});
+
+// An empty listing is an answer, not a missing one: the directory is absent on
+// the default branch, so every file it would have held is gone.
+test('an empty default branch listing orphans every active workflow', () => {
+  const groups = reviewWorkflowStates([
+    { repo: 'org/a', workflows: [wf()], paths: [] },
+  ]);
+  assert.equal(groups.get('orphaned').length, 1);
+});
+
+// A switched off workflow is already reported as off. Saying it twice would
+// make one broken workflow read as two findings.
+test('a switched off workflow with no file is reported once, as off', () => {
+  const groups = reviewWorkflowStates([
+    {
+      repo: 'org/a',
+      workflows: [wf({ state: 'disabled_inactivity', path: '.github/workflows/gone.yml' })],
+      paths: [],
+    },
+  ]);
+  assert.equal(countFindings(groups), 1);
+  assert.equal(groups.get('off').length, 1);
+  assert.equal(groups.get('orphaned').length, 0);
+});
+
+// The #95 lesson, applied to the field this check added in order to stop
+// trusting the state alone. A listing that could not be read is not a listing
+// in which every path was found.
+test('a default branch listing that failed is reported, not assumed away', () => {
+  const groups = reviewWorkflowStates([
+    { repo: 'org/a', workflows: [wf()], pathsError: 'HTTP 429' },
+  ]);
+  assert.equal(countFindings(groups), 1);
+  assert.equal(groups.get('unverified_paths').length, 1);
+  assert.equal(groups.get('unverified_paths')[0].repo, 'org/a');
+  assert.equal(groups.get('unverified_paths')[0].reason, 'HTTP 429');
+  assert.equal(groups.get('orphaned').length, 0);
+});
+
+// A reading with no path says nothing either way, so it is not evidence that
+// the file is missing.
+test('an active workflow carrying no path is not orphaned on that account', () => {
+  const groups = reviewWorkflowStates([
+    { repo: 'org/a', workflows: [wf({ path: '' })], paths: ['.github/workflows/ci.yml'] },
+  ]);
+  assert.equal(groups.get('orphaned').length, 0);
+});
+
+// The reading that started #131, as a regression guard.
+test('the December 2026 state of spec is reported as one orphaned workflow', () => {
+  const groups = reviewWorkflowStates([
+    {
+      repo: 'contextpassport/spec',
+      workflows: [
+        wf({ name: 'Spec CI' }),
+        wf({ name: 'Published schema', path: '.github/workflows/published-schema.yml' }),
+        wf({ name: 'Steward token probe', path: '.github/workflows/steward-token-probe.yml' }),
+        wf({ name: 'Steward', path: '.github/workflows/steward.yml' }),
+      ],
+      paths: [
+        '.github/workflows/ci.yml',
+        '.github/workflows/published-schema.yml',
+        '.github/workflows/steward.yml',
+      ],
+    },
+  ]);
+  assert.equal(countFindings(groups), 1);
+  assert.deepEqual(groups.get('orphaned').map((o) => o.name), ['Steward token probe']);
+});
+
+test('every new category carries a heading and a line of guidance', () => {
+  for (const category of ['orphaned', 'unverified_paths']) {
+    assert.ok(CATEGORIES.includes(category));
+    assert.ok(HEADINGS[category]);
+    assert.ok(GUIDANCE[category]);
+  }
+});
