@@ -41,6 +41,20 @@ breaking, which is exactly what happened in 2.0.
 
 ### Fixed
 
+- The automation check failed every weekly Steward run over an orphaned
+  workflow entry that nobody could act on. `Steward token probe` only ever
+  existed on a branch that was never merged, and GitHub keeps the Actions
+  entry for any workflow that has run once, so there was no file to restore
+  and no entry to delete. The check already named accepting the stale entry as
+  a remedy (#131) but gave no way to do it. An entry can now be acknowledged in
+  `.github/accepted-workflow-entries.json`, with the reason recorded alongside
+  it, and an acknowledged entry is reported as a note instead of counted as a
+  finding. Anything not acknowledged still fails, a switched off workflow
+  cannot be acknowledged at all, and an acknowledgement that stops matching is
+  reported so the list does not rot. This matters beyond the one entry: the
+  adoption alarm reaches the owner as a failed scheduled run and an email from
+  GitHub, so a check that is permanently red makes the one piece of news this
+  project is waiting for look like the noise next to it.
 - `package-lock.json` was out of sync with `package.json`, so `npm ci` failed
   on a clean checkout (#79, fixed in #83). CI never noticed because every job
   installed by naming packages with `--no-save`, which reads nothing from the

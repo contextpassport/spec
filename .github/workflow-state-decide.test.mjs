@@ -16,8 +16,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  reviewWorkflowStates, countFindings, isRunning, describeState,
-  CATEGORIES, HEADINGS, GUIDANCE, RUNNING_STATE,
+  reviewWorkflowStates, countFindings, isRunning, describeState, acceptedEntries,
+  CATEGORIES, NOTE_CATEGORIES, HEADINGS, GUIDANCE, RUNNING_STATE,
 } from './workflow-state-decide.mjs';
 
 const wf = (over = {}) => ({
@@ -129,7 +129,9 @@ test('output is sorted by repository then workflow name, so two runs match', () 
 test('an empty reading list is no findings rather than an error', () => {
   const groups = reviewWorkflowStates([]);
   assert.equal(countFindings(groups), 0);
-  assert.deepEqual([...groups.keys()], CATEGORIES);
+  // The groups now carry the note categories alongside the counted ones, and
+  // the order still matters: both halves of the report walk these keys.
+  assert.deepEqual([...groups.keys()], [...CATEGORIES, ...NOTE_CATEGORIES]);
 });
 
 test('a missing reading list is no findings rather than a crash', () => {
@@ -280,4 +282,174 @@ test('every new category carries a heading and a line of guidance', () => {
     assert.ok(HEADINGS[category]);
     assert.ok(GUIDANCE[category]);
   }
+});
+
+// --- Acknowledged orphan entries -------------------------------------------
+//
+// The case these exist for: an orphan nobody can act on failed the run every
+// week, through the same channel that carries the adoption alarm. Accepting it
+// has to stop the failure without weakening it for anything unaccepted.
+
+const PROBE = {
+  repo: 'contextpassport/spec',
+  name: 'Steward token probe',
+  path: '.github/workflows/steward-token-probe.yml',
+  reason: 'Never merged, cannot be deleted.',
+};
+
+const specReading = (extra = []) => ({
+  repo: 'contextpassport/spec',
+  workflows: [
+    wf({ name: 'Spec CI', path: '.github/workflows/ci.yml' }),
+    wf({ name: 'Steward token probe', path: '.github/workflows/steward-token-probe.yml' }),
+    ...extra,
+  ],
+  paths: ['.github/workflows/ci.yml'],
+});
+
+test('an accepted orphan is a note and not a finding', () => {
+  const groups = reviewWorkflowStates([specReading()], { accepted: [PROBE] });
+  assert.equal(countFindings(groups), 0);
+  assert.equal(groups.get('orphaned').length, 0);
+  assert.deepEqual(groups.get('accepted').map((a) => a.name), ['Steward token probe']);
+  assert.equal(groups.get('accepted')[0].reason, 'Never merged, cannot be deleted.');
+});
+
+test('the same reading without the acknowledgement still fails', () => {
+  const groups = reviewWorkflowStates([specReading()]);
+  assert.equal(countFindings(groups), 1);
+  assert.deepEqual(groups.get('orphaned').map((o) => o.name), ['Steward token probe']);
+});
+
+// The alarm has to survive the change, or accepting one entry has quietly
+// bought silence for every entry after it.
+test('an orphan that was not acknowledged is still a finding alongside one that was', () => {
+  const groups = reviewWorkflowStates([
+    specReading([wf({ name: 'Gone', path: '.github/workflows/gone.yml' })]),
+  ], { accepted: [PROBE] });
+  assert.equal(countFindings(groups), 1);
+  assert.deepEqual(groups.get('orphaned').map((o) => o.name), ['Gone']);
+  assert.deepEqual(groups.get('accepted').map((a) => a.name), ['Steward token probe']);
+});
+
+test('an acknowledgement is matched on repository as well as path', () => {
+  const groups = reviewWorkflowStates([
+    { ...specReading(), repo: 'contextpassport/python' },
+  ], { accepted: [PROBE] });
+  assert.equal(groups.get('orphaned').length, 1);
+  assert.equal(groups.get('orphaned')[0].repo, 'contextpassport/python');
+  assert.equal(groups.get('accepted').length, 0);
+});
+
+test('acknowledging an orphan does not acknowledge a switched off workflow', () => {
+  const groups = reviewWorkflowStates([{
+    repo: 'contextpassport/spec',
+    workflows: [wf({
+      name: 'Steward token probe',
+      state: 'disabled_inactivity',
+      path: '.github/workflows/steward-token-probe.yml',
+    })],
+    paths: [],
+  }], { accepted: [PROBE] });
+  assert.equal(countFindings(groups), 1);
+  assert.equal(groups.get('off').length, 1);
+  assert.equal(groups.get('accepted').length, 0);
+});
+
+test('an acknowledgement that matches nothing is a note, not a finding', () => {
+  const groups = reviewWorkflowStates([{
+    repo: 'contextpassport/spec',
+    workflows: [wf({ name: 'Spec CI', path: '.github/workflows/ci.yml' })],
+    paths: ['.github/workflows/ci.yml'],
+  }], { accepted: [PROBE] });
+  assert.equal(countFindings(groups), 0);
+  assert.deepEqual(groups.get('stale_acceptances').map((e) => e.name), ['Steward token probe']);
+});
+
+// The #95 lesson, applied to the field this change adds. A rate limit must not
+// turn a live acknowledgement into a stale one.
+test('an unread repository does not make its acknowledgement stale', () => {
+  const groups = reviewWorkflowStates([
+    { repo: 'contextpassport/spec', error: 'HTTP 429' },
+  ], { accepted: [PROBE] });
+  assert.equal(groups.get('stale_acceptances').length, 0);
+});
+
+test('an unread default branch listing does not make its acknowledgement stale', () => {
+  const groups = reviewWorkflowStates([{
+    repo: 'contextpassport/spec',
+    workflows: [wf({ name: 'Spec CI', path: '.github/workflows/ci.yml' })],
+    pathsError: 'HTTP 429',
+  }], { accepted: [PROBE] });
+  assert.equal(groups.get('stale_acceptances').length, 0);
+});
+
+test('a repository named by no reading at all is not judged stale', () => {
+  const groups = reviewWorkflowStates([{
+    repo: 'contextpassport/python',
+    workflows: [wf({ path: '.github/workflows/ci.yml' })],
+    paths: ['.github/workflows/ci.yml'],
+  }], { accepted: [PROBE] });
+  assert.equal(groups.get('stale_acceptances').length, 0);
+});
+
+// An acknowledgement with a field missing would match on nothing, and a blank
+// key would match every orphan that also carried a blank. Dropped instead.
+test('acknowledgements missing a repo or a path are ignored', () => {
+  assert.deepEqual(acceptedEntries({ accepted: [
+    { repo: 'org/a' },
+    { path: '.github/workflows/x.yml' },
+    { repo: '  ', path: '  ' },
+    PROBE,
+  ] }).map((e) => e.name), ['Steward token probe']);
+});
+
+test('an empty or absent acknowledgement list accepts nothing', () => {
+  for (const source of [undefined, [], {}, { accepted: [] }, null]) {
+    assert.equal(acceptedEntries(source).length, 0);
+    assert.equal(countFindings(reviewWorkflowStates([specReading()], source)), 1);
+  }
+});
+
+test('a bare array of acknowledgements is read as well as the wrapped form', () => {
+  const groups = reviewWorkflowStates([specReading()], [PROBE]);
+  assert.equal(countFindings(groups), 0);
+  assert.equal(groups.get('accepted').length, 1);
+});
+
+test('every note category carries a heading and a line of guidance', () => {
+  for (const category of NOTE_CATEGORIES) {
+    assert.equal(typeof HEADINGS[category], 'string');
+    assert.ok(HEADINGS[category].length > 0);
+    assert.equal(typeof GUIDANCE[category], 'string');
+    assert.ok(GUIDANCE[category].length > 0);
+  }
+});
+
+// countFindings walks CATEGORIES, so a note category added to that list would
+// fail the run over the very thing it was added to stop failing over.
+test('note categories are kept out of the counted categories', () => {
+  for (const category of NOTE_CATEGORIES) {
+    assert.ok(!CATEGORIES.includes(category));
+  }
+});
+
+test('the December 2026 state of spec, once accepted, is a clean run', () => {
+  const groups = reviewWorkflowStates([{
+    repo: 'contextpassport/spec',
+    workflows: [
+      wf({ name: 'Spec CI', path: '.github/workflows/ci.yml' }),
+      wf({ name: 'Published schema', path: '.github/workflows/published-schema.yml' }),
+      wf({ name: 'Steward token probe', path: '.github/workflows/steward-token-probe.yml' }),
+      wf({ name: 'Steward', path: '.github/workflows/steward.yml' }),
+    ],
+    paths: [
+      '.github/workflows/ci.yml',
+      '.github/workflows/published-schema.yml',
+      '.github/workflows/steward.yml',
+    ],
+  }], { accepted: [PROBE] });
+  assert.equal(countFindings(groups), 0);
+  assert.equal(groups.get('accepted').length, 1);
+  assert.equal(groups.get('stale_acceptances').length, 0);
 });

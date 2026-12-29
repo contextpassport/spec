@@ -43,6 +43,14 @@ name: Steward
 #    every workflow in the watched repositories and fails on any that is not
 #    active. One API call per repository, which is why actions: read is below.
 #
+#    An entry that cannot be acted on is acknowledged rather than left to fail
+#    every week. .github/accepted-workflow-entries.json carries the accepted
+#    ones with the reason for each, and an accepted entry is reported as a note
+#    instead of counted. Only an orphaned entry can be accepted: a switched off
+#    workflow has a switch to throw, so it keeps failing until somebody throws
+#    it. The alarm matters here more than it looks, because step 1 reaches the
+#    owner through this same failed run and the email GitHub sends about it.
+#
 #    It sits after the contribution check rather than first because a dark
 #    suite is a risk and an unanswered contributor is a loss. Enabling a
 #    disabled workflow is a manual step either way, and where that workflow

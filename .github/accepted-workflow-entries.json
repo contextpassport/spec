@@ -1,0 +1,11 @@
+{
+  "accepted": [
+    {
+      "repo": "contextpassport/spec",
+      "name": "Steward token probe",
+      "path": ".github/workflows/steward-token-probe.yml",
+      "accepted_on": "2026-12-29",
+      "reason": "A throwaway token probe that only ever existed on the ci/steward-token-probe branch and was never merged. GitHub keeps the Actions entry for any workflow that has run at least once, so this entry cannot be removed and there is no file to restore. Accepted rather than fixed, because there is nothing here to fix."
+    }
+  ]
+}
