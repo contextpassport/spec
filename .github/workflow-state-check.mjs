@@ -25,13 +25,47 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { reposFromEnv } from './repos.mjs';
 import {
-  reviewWorkflowStates, countFindings, CATEGORIES, HEADINGS, GUIDANCE,
+  reviewWorkflowStates, countFindings, CATEGORIES, NOTE_CATEGORIES, HEADINGS, GUIDANCE,
 } from './workflow-state-decide.mjs';
 
 const repos = reposFromEnv();
+
+const ACCEPTED_FILE = fileURLToPath(new URL('./accepted-workflow-entries.json', import.meta.url));
+
+/**
+ * Read the acknowledged orphan entries.
+ *
+ * An absent file means nothing has been accepted, which is the starting state
+ * and not a problem. A file that is present but will not parse is a different
+ * thing: it is an acknowledgement list whose contents are unknown, so it is
+ * reported and treated as empty. That way a broken list leaves every orphan a
+ * finding and the run goes red, rather than quietly accepting or silencing
+ * anything. Erring towards the alarm is the same choice the rest of this suite
+ * makes.
+ */
+function readAccepted() {
+  let raw;
+  try {
+    raw = readFileSync(ACCEPTED_FILE, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    console.error(`Could not read ${ACCEPTED_FILE}: ${err.message}. Treating it as empty.`);
+    return [];
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    console.error(
+      `${ACCEPTED_FILE} did not parse: ${err.message}. Treating it as empty, so nothing is accepted.`,
+    );
+    return [];
+  }
+}
 
 /**
  * Read one repository's workflow listing.
@@ -93,12 +127,44 @@ function readWorkflowPaths(repo) {
 }
 
 const readings = repos.map(readWorkflows);
-const groups = reviewWorkflowStates(readings);
+const groups = reviewWorkflowStates(readings, readAccepted());
+
+/** Print one group, findings and notes alike, in the same shape. */
+function report(category, write) {
+  const list = groups.get(category);
+  if (!list || list.length === 0) return;
+  write(`${HEADINGS[category]} (${list.length})`);
+  write(`  ${GUIDANCE[category]}\n`);
+  for (const f of list) {
+    if (category === 'unreadable' || category === 'unverified_paths') {
+      write(`  ${f.repo}`);
+      write(`       ${f.reason}\n`);
+      continue;
+    }
+    if (f.name) {
+      write(`  ${f.state || 'active'}  ${f.repo}  ${f.name}`);
+      if (f.path) write(`       ${f.path}`);
+      if (f.reason) write(`       ${f.reason}`);
+      write(`       https://github.com/${f.repo}/actions\n`);
+      continue;
+    }
+    write(`  ${f.repo}`);
+    write(`       https://github.com/${f.repo}/actions\n`);
+  }
+}
 
 const counted = readings.filter((r) => !r.error).length;
 console.log(
   `Read workflow state for ${counted} of ${repos.length} repo(s): ${repos.join(', ')}`,
 );
+
+// Notes first, on stdout, so an accepted entry stays on the record in a green
+// run instead of disappearing the moment it stops being a finding.
+const noteCount = NOTE_CATEGORIES.reduce((n, c) => n + (groups.get(c)?.length || 0), 0);
+if (noteCount > 0) {
+  console.log(`\n${noteCount} note(s), not counted as findings:\n`);
+  for (const category of NOTE_CATEGORIES) report(category, (line) => console.log(line));
+}
 
 if (countFindings(groups) === 0) {
   console.log('Every workflow under watch is active.');
@@ -106,25 +172,7 @@ if (countFindings(groups) === 0) {
 }
 
 console.error(`\n${countFindings(groups)} finding(s):\n`);
-for (const category of CATEGORIES) {
-  const list = groups.get(category);
-  if (list.length === 0) continue;
-  console.error(`${HEADINGS[category]} (${list.length})`);
-  console.error(`  ${GUIDANCE[category]}\n`);
-  for (const f of list) {
-    if (category === 'off' || category === 'orphaned') {
-      console.error(`  ${f.state}  ${f.repo}  ${f.name}`);
-      if (f.path) console.error(`       ${f.path}`);
-      console.error(`       https://github.com/${f.repo}/actions\n`);
-    } else if (category === 'unreadable' || category === 'unverified_paths') {
-      console.error(`  ${f.repo}`);
-      console.error(`       ${f.reason}\n`);
-    } else {
-      console.error(`  ${f.repo}`);
-      console.error(`       https://github.com/${f.repo}/actions\n`);
-    }
-  }
-}
+for (const category of CATEGORIES) report(category, (line) => console.error(line));
 
 // Enabling a workflow again is a manual step. It is worth saying every time
 // there is one to enable, because the intuitive fix is to merge the

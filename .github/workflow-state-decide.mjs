@@ -73,6 +73,41 @@
  * is not switched back on, because as far as GitHub is concerned it is on.
  * See #131, and #110 for the narrower case where the state told the truth.
  *
+ * WHY_AN_ACCEPTED_ENTRY_STOPS_BEING_A_FINDING
+ *
+ * WHY_THE_PATH_IS_CHECKED_AND_NOT_ONLY_THE_STATE names two remedies for an
+ * orphaned workflow: the file is restored, or the stale entry is accepted. It
+ * left no way to do the second, so the one real orphan in the org reported
+ * itself every Monday with nothing a maintainer could do about it. GitHub
+ * keeps the Actions entry for any workflow that has ever run, so Steward token
+ * probe cannot be deleted and its file was never on main to restore.
+ *
+ * A check that fails every week for a reason nobody can act on teaches the
+ * owner to ignore it, and this suite spends that attention on something far
+ * more valuable: adoption-check.mjs raises the one piece of news this project
+ * is waiting for through the same red run and the same email. A permanent
+ * failure here would arrive at the same inbox as a first external adopter and
+ * look identical. So an entry can be acknowledged in
+ * .github/accepted-workflow-entries.json, matched on repository and path, and
+ * once acknowledged it is reported as a note rather than counted as a finding.
+ *
+ * Only orphans can be accepted. A switched off workflow has a switch to throw,
+ * so it stays a finding however long it is left, and an unreadable repository
+ * is a measurement that did not happen rather than a state to accept.
+ *
+ * WHY_A_STALE_ACCEPTANCE_IS_A_NOTE_AND_NOT_A_FINDING
+ *
+ * An acknowledgement that matches no orphan has outlived whatever it was for,
+ * usually because the file came back. Leaving it unsaid would let the list rot
+ * into a silencer for orphans nobody chose to accept, so it is printed. It is
+ * not counted as a finding, because failing the run over a tidy-up would
+ * rebuild the permanent red this change exists to remove.
+ *
+ * An acknowledgement is only judged stale where the repository it names was
+ * actually read, listing and default branch tree both. A rate limit must not
+ * promote a live acknowledgement to a stale one: that is the #95 lesson
+ * applied to the field this change adds.
+ *
  * WHY_AN_UNREADABLE_TREE_IS_ALSO_A_FINDING
  *
  * Same #95 lesson once more. If the default branch listing cannot be read,
@@ -101,21 +136,50 @@ export const isRunning = (reading) => describeState(reading?.state) === RUNNING_
 
 export const CATEGORIES = ['off', 'orphaned', 'unreadable', 'unverified_paths', 'bare'];
 
+/**
+ * Groups that are reported but not counted. Kept out of CATEGORIES so that
+ * countFindings cannot be made to fail a run over them by accident, which is
+ * the whole point of acknowledging an entry in the first place.
+ */
+export const NOTE_CATEGORIES = ['accepted', 'stale_acceptances'];
+
 export const HEADINGS = {
   off: 'These workflows are switched off',
   orphaned: 'These workflows have no file on the default branch',
   unreadable: 'These repositories could not be read',
   unverified_paths: 'These repositories had their workflow files left unchecked',
   bare: 'These repositories have no workflows at all',
+  accepted: 'These entries have no file and have been accepted',
+  stale_acceptances: 'These acknowledgements no longer match anything',
 };
 
 export const GUIDANCE = {
   off: 'A workflow in this state runs on no trigger, schedule included. Enabling it again is a manual step, and a merge does not do it.',
-  orphaned: 'GitHub reports these as active and they run on nothing, because the file they name is not on the default branch. Restore the file or accept the stale entry. There is nothing here to switch on.',
+  orphaned: 'GitHub reports these as active and they run on nothing, because the file they name is not on the default branch. Restore the file or accept the stale entry in .github/accepted-workflow-entries.json. There is nothing here to switch on.',
   unreadable: 'Nothing was checked for these, so nothing below speaks for them. The listing has to be read before the rest of this report means anything.',
   unverified_paths: 'The workflow states below were read, but the default branch listing was not, so nothing here says whether the files still exist.',
   bare: 'Nothing here is watching for a break. These need a workflow written, not switched on.',
+  accepted: 'Each was acknowledged in .github/accepted-workflow-entries.json and is listed so that an accepted entry stays visible rather than silently dropped.',
+  stale_acceptances: 'Each is acknowledged in .github/accepted-workflow-entries.json and matches no orphaned workflow, so the entry has outlived its reason and can be deleted.',
 };
+
+/** One acknowledgement's identity: the repository and path it names. */
+const acceptanceKey = (entry) =>
+  `${String(entry?.repo || '').trim()}\u0000${String(entry?.path || '').trim()}`;
+
+/**
+ * Read the acknowledgement list out of whatever the caller loaded.
+ *
+ * Accepts the parsed file ({ accepted: [...] }) or a bare array, and ignores
+ * entries that name no repository or no path, since an acknowledgement that
+ * matches on nothing would silence every orphan rather than one.
+ */
+export function acceptedEntries(source) {
+  const list = Array.isArray(source) ? source
+    : Array.isArray(source?.accepted) ? source.accepted
+    : [];
+  return list.filter((e) => String(e?.repo || '').trim() && String(e?.path || '').trim());
+}
 
 /**
  * Sort key for stable output: repository first, then workflow name, so two
@@ -140,8 +204,18 @@ const byRepoThenName = (a, b) =>
  * Returns a Map keyed by CATEGORIES, in that order, so the reporting half can
  * walk it the way steward-check.mjs walks its own groups.
  */
-export function reviewWorkflowStates(readings = []) {
-  const groups = new Map(CATEGORIES.map((c) => [c, []]));
+export function reviewWorkflowStates(readings = [], accepted = []) {
+  const groups = new Map([...CATEGORIES, ...NOTE_CATEGORIES].map((c) => [c, []]));
+
+  // Acknowledgements, by the repository and path they name. `matched` records
+  // which ones answered for a real orphan, so the rest can be reported as
+  // stale, and `judged` records the repositories whose listing and tree were
+  // both read, since only those can tell a stale acknowledgement from an
+  // unmeasured one.
+  const acceptances = acceptedEntries(accepted);
+  const byKey = new Map(acceptances.map((e) => [acceptanceKey(e), e]));
+  const matched = new Set();
+  const judged = new Set();
 
   for (const reading of readings) {
     const repo = reading?.repo || '';
@@ -164,6 +238,9 @@ export function reviewWorkflowStates(readings = []) {
     if (reading?.pathsError) {
       groups.get('unverified_paths').push({ repo, reason: String(reading.pathsError) });
     }
+    // Both halves read, so this repository's orphans are fully known and an
+    // acknowledgement naming it that matched nothing really is stale.
+    if (knownPaths && !reading?.pathsError) judged.add(repo);
 
     for (const workflow of workflows) {
       if (!isRunning(workflow)) {
@@ -181,18 +258,44 @@ export function reviewWorkflowStates(readings = []) {
       // carries a path, since a reading with no path says nothing either way.
       const path = workflow?.path || '';
       if (knownPaths && path && !knownPaths.has(path)) {
-        groups.get('orphaned').push({
+        const finding = {
           repo,
           name: workflow?.name || '(unnamed)',
           path,
           state: describeState(workflow?.state),
-        });
+        };
+        // Acknowledged entries are reported, not counted. See
+        // WHY_AN_ACCEPTED_ENTRY_STOPS_BEING_A_FINDING.
+        const key = acceptanceKey(finding);
+        const acceptance = byKey.get(key);
+        if (acceptance) {
+          matched.add(key);
+          groups.get('accepted').push({ ...finding, reason: String(acceptance.reason || '') });
+        } else {
+          groups.get('orphaned').push(finding);
+        }
       }
     }
   }
 
+  // An acknowledgement is stale only where the repository it names was read
+  // end to end and still produced no matching orphan. See
+  // WHY_A_STALE_ACCEPTANCE_IS_A_NOTE_AND_NOT_A_FINDING.
+  for (const entry of acceptances) {
+    const key = acceptanceKey(entry);
+    if (matched.has(key)) continue;
+    if (!judged.has(String(entry.repo).trim())) continue;
+    groups.get('stale_acceptances').push({
+      repo: String(entry.repo).trim(),
+      name: String(entry.name || '(unnamed)'),
+      path: String(entry.path).trim(),
+    });
+  }
+
   groups.get('off').sort(byRepoThenName);
   groups.get('orphaned').sort(byRepoThenName);
+  groups.get('accepted').sort(byRepoThenName);
+  groups.get('stale_acceptances').sort(byRepoThenName);
   groups.get('unreadable').sort((a, b) => a.repo.localeCompare(b.repo));
   groups.get('unverified_paths').sort((a, b) => a.repo.localeCompare(b.repo));
   groups.get('bare').sort((a, b) => a.repo.localeCompare(b.repo));
